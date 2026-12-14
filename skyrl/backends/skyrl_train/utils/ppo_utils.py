@@ -1318,6 +1318,9 @@ def compute_reinforce_plus_plus_outcome_advantage(
     Compute advantage for REINFORCE++.
     This implementation is based on the paper: https://arxiv.org/abs/2501.03262
 
+    A non-finite response reward excludes its trajectory from whitening and
+    zeros its returns and advantages. Non-finite padding is ignored.
+
     Args:
         - token_level_rewards: Float[torch.Tensor, "batch_size response_len"]
         - response_mask: Float[torch.Tensor, "batch_size response_len"]
@@ -1327,6 +1330,13 @@ def compute_reinforce_plus_plus_outcome_advantage(
         - returns: Float[torch.Tensor, "batch_size response_len"]
     """
     with torch.no_grad():
+        # A bad response reward invalidates earlier discounted returns too.
+        # Scrub padding before the recurrence: multiplying NaN by zero still yields NaN.
+        nonfinite = ~torch.isfinite(token_level_rewards)
+        invalid_rows = (nonfinite & response_mask.bool()).any(dim=1, keepdim=True)
+        token_level_rewards = token_level_rewards.masked_fill(nonfinite | invalid_rows, 0.0)
+        response_mask = response_mask.masked_fill(invalid_rows, 0)
+
         returns = torch.zeros_like(token_level_rewards)
         running_return = 0
 

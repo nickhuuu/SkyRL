@@ -140,6 +140,46 @@ def test_compute_reinforce_plus_plus_outcome_advantage_gamma():
     assert adv.shape == token_level_rewards.shape
 
 
+@pytest.mark.parametrize("bad_reward", [math.nan, math.inf, -math.inf])
+def test_reinforce_plus_plus_excludes_nonfinite_trajectory_from_whitening(bad_reward):
+    rewards = torch.tensor([[1.0, 2.0, 9.0], [2.0, bad_reward, 3.0], [0.0, 1.0, 4.0]])
+    mask = torch.tensor([[1.0, 1.0, 0.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0]])
+    original_rewards, original_mask = rewards.clone(), mask.clone()
+    keep = [0, 2]
+    clean_adv, clean_ret = compute_reinforce_plus_plus_outcome_advantage(rewards[keep], mask[keep], gamma=0.5)
+
+    adv, ret = compute_reinforce_plus_plus_outcome_advantage(rewards, mask, gamma=0.5)
+
+    torch.testing.assert_close(adv[keep], clean_adv)
+    torch.testing.assert_close(ret[keep], clean_ret)
+    torch.testing.assert_close(adv[1], torch.zeros_like(adv[1]))
+    torch.testing.assert_close(ret[1], torch.zeros_like(ret[1]))
+    torch.testing.assert_close(rewards, original_rewards, equal_nan=True)
+    torch.testing.assert_close(mask, original_mask)
+
+
+def test_reinforce_plus_plus_ignores_nonfinite_padding_without_dropping_valid_tokens():
+    rewards = torch.tensor([[1.0, 2.0, math.nan], [3.0, 4.0, 7.0], [math.inf, 0.0, -math.inf]])
+    mask = torch.tensor([[1, 1, 0], [1, 1, 0], [0, 0, 0]], dtype=torch.bool)
+    clean = torch.tensor([[1.0, 2.0, 0.0], [3.0, 4.0, 7.0]])
+    clean_adv, _ = compute_reinforce_plus_plus_outcome_advantage(clean, mask[:2], gamma=1.0)
+
+    adv, ret = compute_reinforce_plus_plus_outcome_advantage(rewards, mask, gamma=1.0)
+
+    torch.testing.assert_close(adv[:2], clean_adv)
+    torch.testing.assert_close(adv[2], torch.zeros_like(adv[2]))
+    torch.testing.assert_close(ret, torch.tensor([[3.0, 2.0, 0.0], [7.0, 4.0, 7.0], [0.0, 0.0, 0.0]]))
+
+
+@pytest.mark.parametrize("remaining_tokens", [0, 1])
+def test_reinforce_plus_plus_requires_enough_tokens_for_unbiased_variance(remaining_tokens):
+    rewards = torch.tensor([[0.0, math.nan], [1.0, 0.0]])
+    mask = torch.tensor([[1.0, 1.0], [remaining_tokens, 0.0]])
+
+    with pytest.raises(ValueError, match="mask"):
+        compute_reinforce_plus_plus_outcome_advantage(rewards, mask, gamma=1.0)
+
+
 def test_compute_rloo_outcome_advantage_basic():
     """RLOO should produce leave-one-out centered scores per group, broadcast across tokens."""
     # Three groups: [6.0, 3.0] -> [3.0, -3.0], [9.0, 12.0] -> [-3.0, 3.0]
